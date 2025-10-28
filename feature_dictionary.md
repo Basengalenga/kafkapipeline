@@ -1,0 +1,9 @@
+This file explains the new, smart features our pipeline builds. These aren't just raw data; they're insights. We store them in the `curated_features` collection, ready for analysis.
+
+| Feature Name | What It Tells Us |
+| :--- | :--- |
+| `time_since_last_event_sec` | **How long since the last ping?** Simply put, it's the number of seconds between this event and the previous one from the *same truck*. It's great for spotting if a truck has gone silent or if its connection is laggy. |
+| `speed_rolling_mean_10m` | **What's the truck's *real* speed?** The "instant" speed from a single ping is jumpy and unreliable. This feature smooths it out by averaging all speed readings from the last 10 minutes. This gives us a much clearer trend of whether the truck is cruising, stuck in traffic, or stopping. |
+| `speed_rate_of_change` | **Is the driver hitting the gas or the brake?** This just compares the truck's current speed to its *last reported speed*. A positive number means they're accelerating; negative means they're braking. It's a simple way to understand driver behavior. |
+| `is_stopped_with_cargo` | **Is the truck idling with valuable cargo?** This is a simple `True` or `False` flag. It turns `True` only if the truck's data shows it's `detenido` (stopped), its speed is `0`, *and* it's carrying a load. This could be a security alert or just a sign of inefficiency. |
+| `is_engine_temp_anomaly` | **Is the engine about to overheat?** We use the Z-score (a fancy stats term for "how weird is this number?") that we already calculated. If that score is super high or low (over 2.5), we flag this as `True`. It's a simple early warning system. |

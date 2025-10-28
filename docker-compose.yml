@@ -1,0 +1,180 @@
+version: '2.4'
+
+services:
+  # ==================================================================================
+  # 🐘 ZOOKEEPER - COORDINACIÓN DE KAFKA
+  # ==================================================================================
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    hostname: zookeeper
+    container_name: kafka-lab-zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+      ZOOKEEPER_LOG4J_ROOT_LOGLEVEL: WARN
+    volumes:
+      - zookeeper-data:/var/lib/zookeeper/data
+      - zookeeper-logs:/var/lib/zookeeper/log
+    networks:
+      - kafka-mongo-network
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo ruok | nc localhost 2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==================================================================================
+  # 📨 KAFKA BROKER - STREAMING PLATFORM
+  # ==================================================================================
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    hostname: kafka
+    container_name: kafka-lab-broker
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+      - "9101:9101"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: "zookeeper:2181"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_JMX_PORT: 9101
+      KAFKA_JMX_HOSTNAME: "localhost"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_DELETE_TOPIC_ENABLE: 'true'
+      KAFKA_LOG4J_ROOT_LOGLEVEL: "WARN"
+      KAFKA_TOOLS_LOG4J_LOGLEVEL: "ERROR"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks:
+      - kafka-mongo-network
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # ==================================================================================
+  # 🎛️ KAFKA UI - WEB INTERFACE PARA KAFKA
+  # ==================================================================================
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-lab-ui
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: "local"
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: "kafka:29092"
+      KAFKA_CLUSTERS_0_ZOOKEEPER: "zookeeper:2181"
+      DYNAMIC_CONFIG_ENABLED: 'true'
+      LOGGING_LEVEL_ROOT: "WARN"
+    networks:
+      - kafka-mongo-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ==================================================================================
+  # 🗄️ MONGODB - NOSQL DOCUMENT DATABASE
+  # ==================================================================================
+  mongodb:
+    image: mongo:7.0
+    hostname: mongodb
+    container_name: kafka-lab-mongodb
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_DATABASE: truck_data_db
+    volumes:
+      - mongodb-data:/data/db
+      - mongodb-config:/data/configdb
+      - ./init-mongo.js:/docker-entrypoint-initdb.d/init-mongo.js:ro
+    networks:
+      - kafka-mongo-network
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    command: ["mongod", "--replSet", "rs0"]
+  mongo-init-replica:
+    image: mongo:7.0
+    container_name: kafka-lab-mongo-init
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - kafka-mongo-network
+    entrypoint: >
+      bash -c "
+      sleep 5 &&
+      mongosh --host mongodb:27017 --eval '
+      try {
+        rs.status();
+        print(\"Replica set ya inicializado\");
+      } catch(e) {
+        print(\"Inicializando replica set...\");
+        rs.initiate({
+          _id: \"rs0\",
+          members: [{ _id: 0, host: \"mongodb:27017\" }]
+        });
+      }
+      '
+      "
+    restart: "no"
+
+  mongo-express:
+    image: mongo-express:latest
+    container_name: kafka-lab-mongo-express
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    environment:
+      ME_CONFIG_MONGODB_URL: mongodb://mongodb:27017/?replicaSet=rs0&directConnection=true
+      ME_CONFIG_BASICAUTH: false
+      ME_CONFIG_MONGODB_ENABLE_ADMIN: true
+    networks:
+      - kafka-mongo-network
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      mongo-init-replica:
+        condition: service_completed_successfully
+# ====================================================================================
+# 📦 VOLUMES - PERSISTENCIA DE DATOS
+# ====================================================================================
+volumes:
+  zookeeper-data:
+    name: kafka-lab-zookeeper-data
+  zookeeper-logs:
+    name: kafka-lab-zookeeper-logs
+  kafka-data:
+    name: kafka-lab-kafka-data
+  mongodb-data:
+    name: kafka-lab-mongodb-data
+  mongodb-config:
+    name: kafka-lab-mongodb-config
+
+# ====================================================================================
+# 🌐 NETWORKS - RED DOCKER
+# ====================================================================================
+networks:
+  kafka-mongo-network:
+    name: kafka-mongo-network
+    driver: bridge
